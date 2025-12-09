@@ -1,12 +1,12 @@
 # Grocery I Sales Forecasting Project
 
-## 📌 Project Overview
+##  Project Overview
 This repository contains the code, analysis, and final report for a time series forecasting project completed as part of the ADS-506 course at the University of San Diego.  
 The goal of this project is to forecast daily sales for the **Grocery I** product family using classical and modern forecasting techniques.
 
 ---
 
-## 📊 Data Source
+##  Data Source
 The dataset used in this project is from the Kaggle competition:
 
 **Store Sales – Time Series Forecasting**  
@@ -16,7 +16,7 @@ We filtered the dataset to include only **Grocery I** sales across all stores fr
 
 ---
 
-## 🔧 Project Workflow
+##  Project Workflow
 
 1. **Data Loading & Filtering**
    - Extracted Grocery I data and ensured a continuous daily time index.
@@ -49,7 +49,7 @@ We filtered the dataset to include only **Grocery I** sales across all stores fr
 
 ---
 
-## 🔍 Key Findings
+## Key Findings
 
 - **TSLM was the most accurate model**, achieving the lowest RMSE, MAE, and MAPE.
 - Weekly seasonality is the dominant pattern in Grocery I sales.
