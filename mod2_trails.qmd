@@ -1,0 +1,545 @@
+---
+title: "mod2_disc_analysis"
+format: pdf
+editor: visual
+---
+
+## Quarto
+
+Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
+
+## Running Code
+
+```{r}
+#| message: false
+#| echo: false
+#| warning: false
+library(tidyverse)
+library(tsibble)
+library(fpp3)   
+library(urca)
+library(naniar)
+library(lubridate)
+library(tsibble)
+library(dplyr)
+library(fable)
+library(fable.prophet)
+library(lubridate)
+library(tsibbledata)
+library(tidyr)
+library(stringr)
+
+```
+
+When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+
+```{r}
+train <- read.csv("data/train.csv")
+
+```
+
+```{r}
+
+grocery <- train |>
+  filter(family == "GROCERY I") |>
+  select(date, store_nbr, family, sales, onpromotion)
+
+grocery <- grocery |>
+  mutate(date = as.Date(date))
+
+grocery <- grocery |>
+  distinct(date, store_nbr, .keep_all = TRUE)
+
+grocery_ts <- grocery |>
+  as_tsibble(index = date, key = store_nbr)
+
+grocery_ts <- grocery_ts |>
+  fill_gaps(sales = 0, onpromotion = 0)
+
+head(grocery_ts)
+
+```
+
+```{r}
+total_daily_sales <- grocery_ts |>
+  as_tibble() |>
+  group_by(date) |>
+  summarise(total_sales = sum(sales, na.rm = TRUE)) |>
+  as_tsibble(index = date)
+
+
+total_daily_sales |>
+  autoplot(total_sales) +
+  labs(title = "Total Daily Sales Across All Stores",
+       x = "Date", y = "Total Sales")
+```
+
+```{r}
+store1 <- grocery_ts |> filter(store_nbr == 1)
+
+fit_naive <- store1 |>
+  model(NAIVE(sales))
+
+
+report(fit_naive)
+
+
+fc <- fit_naive |> forecast(h = "90 days")
+
+autoplot(fc, store1)
+
+
+```
+
+```{r}
+store1 <- grocery_ts |> 
+  filter(store_nbr == 1) |> 
+  fill_gaps()  # ensure no missing dates
+
+fit_snaive <- store1 |>
+  model(SNAIVE(sales ~ lag("week")))
+
+report(fit_snaive)
+
+fc <- fit_snaive |>
+  forecast(h = "90 days")
+
+autoplot(fc, store1) +
+  labs(title = "Seasonal Naïve Forecast - Store 1",
+       y = "Sales", x = "Date")
+```
+
+```{r}
+
+train <- train %>%
+  mutate(date = as.Date(date))  # convert to Date type
+
+head(train)
+
+grocery_data <- train |>
+  filter(family == "GROCERY I") |>
+   select(date, sales) |>
+  group_by(date) |>
+  summarise(sales = sum(sales, na.rm = TRUE))  |>
+  as_tsibble(index = date) |>
+fill_gaps(sales = 0)
+
+
+
+# Split into training and testing sets
+train_data <- grocery_data |> filter(date < "2016-01-01")
+test_data  <- grocery_data |> filter(date >= "2016-01-01")
+
+train_data <- train_data %>%
+  mutate(sales = as.numeric(sales)) %>%
+  as_tsibble(index = date)   # replace 'date' with your actual time column name
+
+test_data <- test_data %>%
+  mutate(sales = as.numeric(sales)) %>%
+  as_tsibble(index = date)   # replace 'date' with your actual time column name
+
+
+
+```
+
+```{r}
+autoplot(grocery_data, sales) +
+  labs(title = "Total GROCERY I Sales Across All Stores",
+       y = "Sales", x = "Date")
+
+```
+
+```{r}
+train_data %>%
+  gg_tsdisplay(sales)
+
+```
+
+```{r}
+library(caret)
+library(dplyr)
+
+# 1. Create the shifted column
+# Add a constant (c=1) to all sales values.
+train_data <- train_data |>
+  mutate(sales_shifted = sales + 1)
+
+test_data <- test_data |>
+  mutate(sales_shifted = sales + 1)
+
+# 2. Recalculate lambda using the shifted data
+bc_shifted_obj <- BoxCoxTrans(train_data$sales_shifted)
+lambda_shifted <- bc_shifted_obj$lambda
+
+
+
+# 3. Apply the transformation to the *shifted* data
+train_data <- train_data |>
+  mutate(sales_transformed = predict(bc_shifted_obj, train_data$sales_shifted))
+
+
+test_data <- test_data |>
+  mutate(sales_transformed = predict(bc_shifted_obj, test_data$sales_shifted))
+
+autoplot(train_data, sales_transformed) +
+  labs(title = "Total GROCERY I Sales Across All Stores",
+       y = "Sales", x = "Date")
+
+
+train_data |>
+  gg_tsdisplay(sales_transformed)
+
+
+
+```
+
+```{r}
+library(zoo)
+
+train_data <- train_data %>%
+  mutate(rolling_sd = rollapply(sales_transformed, width = 30, FUN = sd, fill = NA, align = "right"))
+
+ggplot(train_data, aes(x = date, y = rolling_sd)) +
+  geom_line(color = "steelblue") +
+  labs(title = "Rolling Standard Deviation (30-day window)",
+       y = "Standard Deviation", x = "Date")
+```
+
+### Manual Select ARIMA
+
+```{r}
+library(forecast)
+
+library(fpp3)   #
+
+nd <- ndiffs(train_data$sales_transformed)    
+nd
+nsd <- nsdiffs(train_data$sales_transformed, m = 7)
+nsd
+```
+
+```{r}
+tmp <- train_data %>%
+  mutate(
+    y_diff = difference(sales_transformed, differences = nd),
+    y_seasdiff = if (nsd > 0) difference(y_diff, lag = 7, differences = nsd) else y_diff
+  )
+
+tmp %>% gg_tsdisplay(y_seasdiff, plot_type = "partial")  
+
+```
+
+```{r}
+manual_fit <- train_data %>%
+  model(ARIMA(sales_transformed ~ pdq(0,1,1) + PDQ(1,1,1,7)))
+report(manual_fit)
+
+```
+
+```{r}
+gg_tsresiduals(manual_fit)
+
+```
+
+```{r}
+manual_forecast <- forecast(manual_fit, new_data = test_data)
+
+autoplot(manual_forecast, train_data) +
+  autolayer(test_data, sales_transformed, colour = "black") +
+  labs(
+    title = "Manual ARIMA(0,1,1) Forecast vs Actuals",
+    y = "Sales",
+    x = "Date"
+  ) +
+  guides(colour = guide_legend(title = "Data")) +
+  scale_colour_manual(values = c("Forecast" = "red", "Actual" = "black"))
+
+
+```
+
+```{r}
+manual_forecast
+```
+
+### Auto select ARIMA
+
+```{r}
+auto_fit <- train_data %>%
+  model(ARIMA(sales_transformed))
+report(auto_fit)
+
+```
+
+```{r}
+gg_tsresiduals(auto_fit,plot_type = "partial")
+
+```
+
+```{r}
+auto_forecast <- forecast(auto_fit, new_data = test_data)
+
+autoplot(auto_forecast, train_data) +
+  autolayer(test_data, sales_transformed, colour = "black") +
+  labs(
+    title = "Auto ARIMA(0,0,4)(1,1,1)[7] — Forecast vs Actual",
+    y = "Sales",
+    x = "Date"
+  ) +
+  guides(colour = guide_legend(title = "Data")) +
+  scale_colour_manual(values = c("Forecast" = "red", "Actual" = "black"))
+
+
+```
+
+### Compare Auto vs Manual select ARIMA
+
+```{r}
+library(tsibble)
+library(fable)
+
+# Convert test_data to tsibble
+test_tsibble <- test_data %>%
+  mutate(date = as.Date(date)) %>%
+  as_tsibble(index = date)
+
+
+manual_forecast <- manual_fit  %>%
+  forecast(h = nrow(test_tsibble))
+
+auto_forecast <- auto_fit  %>%
+  forecast(h = nrow(test_tsibble))
+
+manual_acc <- accuracy(manual_forecast, test_tsibble)
+auto_acc   <- accuracy(auto_forecast, test_tsibble)
+
+
+auto_acc
+
+
+```
+
+```{r}
+manual_acc
+```
+
+```{r}
+```
+
+### EDA
+
+```{r}
+data_path <- "data/train.csv"
+
+df <- read_csv(data_path) %>%
+  filter(family == "GROCERY I") %>%
+  mutate(date = ymd(date))
+
+df_ts <- df %>%
+  group_by(date) %>%
+  summarise(sales = sum(sales)) %>%
+  as_tsibble(index = date)
+
+df_ts
+
+```
+
+```{r}
+df_ts %>% count_gaps()
+
+```
+
+```{r}
+df_ts <- df_ts %>% fill_gaps(sales = 0)
+
+```
+
+```{r}
+colSums(is.na(df_ts))
+
+vis_miss(df_ts)
+
+```
+
+```{r}
+autoplot(df_ts, sales) +
+  labs(title = "Daily Sales: GROCERY I",
+       y = "Sales", x = "")
+
+```
+
+```{r}
+# df_ts %>% ACF(sales) %>% autoplot()
+# df_ts %>% PACF(sales) %>% autoplot()
+
+df_ts |>
+  gg_tsdisplay(
+    sales ,
+    plot_type = "partial")
+
+```
+
+```{r}
+ggplot(df_ts, aes(sales)) +
+  geom_histogram(bins = 40) +
+  labs(title = "Sales Distribution")
+
+
+```
+
+```{r}
+df_ts <- df_ts %>% mutate(log_sales = log1p(sales))
+
+ggplot(df_ts, aes(log_sales)) +
+  geom_histogram(bins = 40) +
+  labs(title = "Log-Transformed Sales Distribution")
+
+```
+
+```{r}
+df_ts %>%
+  ggplot(aes(date, sales)) +
+  geom_line() +
+  geom_point(data = df_ts %>% filter(sales > quantile(sales, 0.99)),
+             color = "red") +
+  labs(title = "Outlier Detection (99th percentile)")
+
+```
+
+```{r}
+df_ts <- df_ts %>% mutate(diff7 = difference(sales, lag = 7))
+
+autoplot(df_ts, diff7) +
+  labs(title = "Seasonally Differenced (Lag 7) Sales")
+
+```
+
+```{r}
+
+
+library(caret)
+library(dplyr)
+
+train_ts <- df_ts %>% filter(year(date) < 2017)
+valid_ts <- df_ts %>% filter(year(date) == 2017)
+
+
+
+# 1. Create the shifted column
+# Add a constant (c=1) to all sales values.
+train_ts <- train_ts |>
+  mutate(sales_shifted = sales + 1)
+
+valid_ts <- valid_ts |>
+  mutate(sales_shifted = sales + 1)
+
+# 2. Recalculate lambda using the shifted data
+bc_shifted_obj <- BoxCoxTrans(train_ts$sales_shifted)
+lambda_shifted <- bc_shifted_obj$lambda
+
+
+
+# 3. Apply the transformation to the *shifted* data
+train_ts <- train_ts |>
+  mutate(sales_transformed = predict(bc_shifted_obj, train_ts$sales_shifted))
+
+
+valid_ts <- valid_ts |>
+  mutate(sales_transformed = predict(bc_shifted_obj, valid_ts$sales_shifted))
+
+
+models <- train_ts %>%
+  model(
+    ARIMA = ARIMA((sales_transformed)),
+    ETS   = ETS((sales_transformed)),
+    TSLM  = TSLM((sales_transformed) ~ trend() + season()),
+    Prophet = prophet((sales_transformed))
+  )
+
+```
+
+```{r}
+models
+```
+
+```{r}
+# Extract ARIMA specification details into columns
+
+arima_details
+
+arima_spec <- "ARIMA(0,0,4)(0,1,1)[7]"
+
+ets_spec     <- "ETS(A,N,A)"   # example: multiplicative error, additive trend, multiplicative season
+tslm_spec    <- "TSLM(log_sales ~ trend() + season())"
+prophet_spec <- "Prophet(log_sales, growth='linear', weekly=TRUE, yearly=TRUE)"
+
+
+model_specs <- tibble::tibble(
+  Model = c("Auto ARIMA", "ETS", "TSLM", "Prophet"),
+  Specification = c(arima_spec, ets_spec, tslm_spec, prophet_spec)
+)
+
+model_specs
+
+```
+
+```{r}
+
+fc_valid <- models %>%
+  forecast(new_data = valid_ts)
+
+accuracy(fc_valid, valid_ts) |>
+select(.model,RMSE,MAE,MAPE) |>
+  arrange(RMSE)  |>
+  knitr::kable(digits=2)
+
+
+# 
+# models |> 
+#   accuracy() 
+# |>
+#   select(.model,RMSE,MAE,MAPE) |>
+#   arrange(RMSE)  |>
+#   knitr::kable(digits=2)
+
+```
+
+```{r}
+colnames(train_ts)
+colnames(valid_ts)
+
+
+fit_tslm <- train_ts %>%
+  model(
+    TSLM = TSLM(sales_transformed ~ trend() + season())
+  )
+
+fc_tslm <- fit_tslm %>%
+  forecast(new_data = valid_ts)
+
+
+
+```
+
+```{r}
+
+
+
+fc_90 <- fc_tslm %>%
+  slice(1:60)
+
+valid_90 <- valid_ts %>%
+  slice(1:60)
+
+autoplot(fc_90, level = c(80, 95)) +
+  autolayer(valid_90, sales_transformed, 
+            colour = "black", size = 0.9) +
+  labs(
+    title = "TSLM Forecast vs Actuals (60-Day Validation Window)",
+    subtitle = "Forecast (blue) | Actuals (black) | 80% & 95% Intervals",
+    x = "Date",
+    y = "Transformed Sales"
+  ) +
+  theme_minimal()
+
+
+```
